@@ -17,30 +17,46 @@
     <div id="pz" class="glass zona" tabindex="0" role="button">Solte os XMLs aqui ou clique para escolher<br><small id="ps"></small></div>
     <input id="pa" type="file" accept=".xml" multiple hidden>
     <div id="pw" class="mut" role="status"></div>
+    <div id="p-alerta-fiscal" class="p-alerta-fiscal" role="status" hidden></div>
     <div class="ctl glass">
-      <label>Margem de lucro sobre venda <input id="pg" class="campo" inputmode="decimal" placeholder="0"></label>
-      <label>Nota partida<input id="pn" class="campo" inputmode="numeric" placeholder="1"></label>
+      <label>Lucro desejado sobre venda (%)<input id="pg" class="campo" inputmode="decimal" placeholder="0"></label>
+      <label>Multiplicador da nota (ex.: 2,5)<input id="pn" class="campo" inputmode="decimal" placeholder="1"></label>
       <label>Frete da transportadora (R$)<input id="pf" class="campo" inputmode="decimal" placeholder="0,00"></label>
-      <label>Markup geral (%) — vazio = automático<input id="pm" class="campo" inputmode="decimal" placeholder="0"></label>
+      <label>Markup geral (%)<input id="pm" class="campo" inputmode="decimal" placeholder="0"></label>
       <label class="chkl"><input id="pv" type="checkbox"> Mostrar composição</label>
-      <button id="pe" class="pri">Exportar para Excel</button><button id="pl">Nova precificação</button>
+      <label class="chkl"><input id="p99" type="checkbox"> Arredondar para final ,99</label>
+      <button id="pe" class="pri">Exportar CSV</button><button id="px">Excel formatado</button><button id="pl">Nova precificação</button>
     </div>
-    <p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Apague o markup manual para voltar ao automático; cada item também pode ter seu próprio markup.</p>
-    <div class="wrap glass" style="overflow-x:auto"><table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>`;
+    <p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Lucro desejado é a sua meta; markup manual altera o preço sem mudar essa meta. A margem real mostra o resultado. Apague o markup individual para voltar ao automático. Edite o preço final para fixá-lo; apague o campo para voltar ao cálculo. O arredondamento automático sobe para o próximo final ,99 e respeita preços manuais.</p>
+    <div id="p-resumo" class="p-resumo" hidden></div>
+    <div class="wrap glass p-tabela"><table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table><p id="p-vazio" class="p-vazio">Importe uma nota XML para começar a precificação.</p></div>`;
   document.querySelector('main').append(sec);
 
+  // Ausência de destaque não prova ausência de tributo no custo. Apenas sinaliza revisão.
+  function revisarTributos(d) {
+    const imposto = tags(d, 'imposto')[0];
+    const grupos = ['ICMS', 'PIS', 'COFINS'];
+    if (!imposto) return 'Grupo de impostos ausente no XML';
+    const ausentes = grupos.filter(t => !tags(imposto, t).length);
+    const destacados = ['vICMS', 'vPIS', 'vCOFINS'].some(t => tags(imposto,t).some(e => Number(e.textContent) > 0));
+    const motivos = [];
+    if (ausentes.length) motivos.push('Sem grupo: ' + ausentes.join(', '));
+    if (!destacados) motivos.push('ICMS próprio, PIS e COFINS sem valor positivo destacado');
+    return motivos.join('; ');
+  }
   function lerNota(doc) {
     const inf = doc.getElementsByTagNameNS('*', 'infNFe')[0];
     const itens = tags(doc, 'det').map(d => {
       const g = t => parseFloat(tx(d, t)) || 0;
       return { c: tx(d, 'cProd'), nome: tx(d, 'xProd'), ncm: tx(d, 'NCM'), un: tx(d, 'uCom'), qtd: g('qCom'),
-        prod: g('vProd'), ipi: g('vIPI'), st: g('vICMSST') + g('vFCPST'), frete: g('vFrete'), seg: g('vSeg'),
+        alertaFiscal: revisarTributos(d), prod: g('vProd'), ipi: g('vIPI'), st: g('vICMSST') + g('vFCPST'), frete: g('vFrete'), seg: g('vSeg'),
         outro: g('vOutro'), desc: g('vDesc'), emb: g('vICMS') + g('vPIS') + g('vCOFINS') };
     });
     // Se frete, seguro, outras despesas ou desconto vierem só no total da nota, rateia pelos itens.
     const tot = k => parseFloat(tx(doc.getElementsByTagNameNS('*', 'ICMSTot')[0], 'v' + k)) || 0;
     const sp = itens.reduce((s, i) => s + i.prod, 0) || 1;
     for (const [campo, k] of [['frete', 'Frete'], ['seg', 'Seg'], ['outro', 'Outro'], ['desc', 'Desc']]) {
+      if (!tx(doc.getElementsByTagNameNS('*', 'ICMSTot')[0], 'v' + k)) continue;
       const resto = tot(k) - itens.reduce((s, i) => s + i[campo], 0);
       if (Math.abs(resto) > 0.005) itens.forEach(i => { i[campo] += resto * i.prod / sp; });
     }
@@ -71,53 +87,100 @@
     $('pw').textContent = av.join(' | '); pintar();
   }
 
+  const markupDe = g => 100 * g / (100 - g);
   function montar() {
-    const H = [['Cód.'], ['Descrição'], ['NCM'], ['Qtd', 'n'], ['Produto', 'n comp'], ['IPI, ST, outros', 'n comp'], ['Frete', 'n comp'],
-      ['ICMS+PIS+COFINS (já inclusos)', 'n comp'], ['Custo unit.', 'n'], ['Markup %', 'n'], ['Preço final unit.', 'n'], ['Custo total', 'n'], ['Lucro', 'n'], ['Margem real %', 'n']];
-    $('tp').tHead.innerHTML = '<tr>' + H.map(([h, c = '']) => `<th class="${c}">${h}</th>`).join('') + '</tr>';
+    const H = [['Código / NCM','p-cod'], ['Descrição','p-desc'], ['Qtd.','p-qtd'], ['Custo unit.','p-custo'],
+      ['Lucro desejado %','p-margem'], ['Markup %','p-markup'], ['Preço final unit.','p-preco'], ['Custo total','p-total'], ['Lucro total','p-lucro'], ['Margem real %','p-real']];
+    $('tp').tHead.innerHTML = '<tr>' + H.map(([h,c]) => `<th scope="col" class="${c}">${h}</th>`).join('') + '</tr>';
     const tb = $('tp').tBodies[0]; tb.replaceChildren(); rows = [];
     nota.itens.forEach(i => {
-      const tr = document.createElement('tr'), td = [];
-      for (let c = 0; c < 14; c++) {
-        const x = document.createElement('td');
-        if (c > 2) x.className = 'n' + (c >= 4 && c <= 7 ? ' comp' : '');
-        td.push(x); tr.append(x);
+      const tr = document.createElement('tr'), td = H.map(([h,c]) => {
+        const x = document.createElement('td'); x.className = c; x.dataset.label = h; tr.append(x); return x;
+      });
+      td[0].textContent = i.c; const ncm = document.createElement('small'); ncm.textContent = i.ncm; td[0].append(ncm);
+      td[1].textContent = i.nome;
+      if (i.alertaFiscal) {
+        const flag = document.createElement('small'); flag.className = 'p-flag-fiscal';
+        flag.textContent = '⚑ Conferir tributos'; flag.title = i.alertaFiscal;
+        td[1].append(flag);
       }
-      td[0].textContent = i.c; td[1].textContent = i.nome; td[2].textContent = i.ncm;
-      const inp = document.createElement('input');
-      inp.className = 'campo pct'; inp.inputMode = 'decimal'; inp.setAttribute('aria-label', 'Markup percentual deste item (vazio = geral)');
-      const r = { td, inp, pct: null };
-      inp.oninput = () => { const v = inp.value.trim(); r.pct = v === '' ? null : Math.max(0, num(v)); inp.classList.toggle('sobre', r.pct !== null); pintar(); };
-      td[9].append(inp); rows.push(r); tb.append(tr);
+      const campos = ['Lucro desejado', 'Markup'].map((nome, j) => {
+        const inp = document.createElement('input'); inp.className = 'campo pct'; inp.inputMode = 'decimal';
+        inp.setAttribute('aria-label', `${nome} percentual de ${i.nome}`); td[4+j].append(inp); return inp;
+      });
+      const detalhe = document.createElement('tr'); detalhe.className = 'comp p-detalhe';
+      const dc = document.createElement('td'); dc.colSpan = H.length; detalhe.append(dc);
+      const grade = document.createElement('div'); grade.className = 'p-composicao'; dc.append(grade);
+      const valores = ['Produto', 'IPI', 'ICMS-ST + FCP-ST', 'Frete', 'Seguro', 'Outras despesas', 'Desconto', 'ICMS + PIS + COFINS (inclusos)'].map(nome => {
+        const box = document.createElement('div'), label = document.createElement('small'), val = document.createElement('strong');
+        label.textContent = nome; box.append(label,val); grade.append(box); return val;
+      });
+      const preco = document.createElement('input'); preco.className = 'campo p-editar-preco'; preco.inputMode = 'decimal';
+      preco.setAttribute('aria-label', `Preço final unitário de ${i.nome}`); td[6].append(preco);
+      const r = {td, campos, valores, preco, meta: null, markup: null, manualPreco: null};
+      preco.oninput = () => { r.manualPreco = preco.value.trim() === '' ? null : Math.max(0,num(preco.value)); pintar(); };
+      preco.onblur = () => { if(r.manualPreco !== null) preco.value = f2(r.pu); };
+
+      campos.forEach((inp,j) => inp.oninput = () => {
+        const v = inp.value.trim();
+        if (j === 0) r.meta = v === '' ? null : clamp(num(v),0,99.99);
+        else { r.markup = v === '' ? null : num(v); r.manualPreco = null; preco.value = ''; }
+        pintar();
+      });
+      rows.push(r); tb.append(tr, detalhe);
     });
   }
 
-  // Recalcula tudo (usa os valores originais da nota, então nunca acumula erro)
   function pintar() {
     $('ps').textContent = [nota && `Nota ${nota.numero}: ${nota.emitente}`, cte && `CT-e ${cte.numero}: ${cte.transp}`].filter(Boolean).join('   |   ') || 'Aguardando XML';
-    const tf = $('tp').querySelector('tfoot');
-    const G = clamp(num($('pg').value), 0, 99.99);
-    const auto = 100 * G / (100 - G);
-    const M = $('pm').value.trim() === '' ? auto : Math.max(0, num($('pm').value));
-    $('pm').placeholder = f2(auto);
-    $('pm').classList.toggle('sobre', $('pm').value.trim() !== '');
-    if (!nota) { tf.replaceChildren(); return; }
-    const N = clamp(Math.round(num($('pn').value)) || 1, 1, 100), F = Math.max(0, num($('pf').value));
-    const soma = nota.itens.reduce((s, i) => s + i.prod * N, 0) || 1;
-    let tc = 0, tv = 0;
-    nota.itens.forEach((i, k) => {
-      const r = rows[k], t = r.td, q = i.qtd, prod = i.prod * N, ext = (i.ipi + i.st + i.seg + i.outro - i.desc) * N;
-      const fr = i.frete * N + F * prod / soma, custo = prod + ext + fr, cu = q ? custo / q : 0;
-      const p = r.pct ?? M, pu = Math.round(cu * (1 + p / 100) * 100) / 100, u = v => q ? f2(v / q) : '—';
-      t[3].textContent = `${q.toLocaleString('pt-BR')} ${i.un}`;
-      t[4].textContent = u(prod); t[5].textContent = u(ext); t[6].textContent = u(fr); t[7].textContent = u(i.emb * N);
-      t[8].textContent = f2(cu); t[10].textContent = f2(pu); t[11].textContent = f2(custo); t[12].textContent = f2(pu * q - custo);
-      const margem = pu > 0 ? 100 * (pu - cu) / pu : 0;
-      t[13].textContent = f2(margem) + '%';
-      r.inp.placeholder = f2(M); Object.assign(r, { q, cu, p, pu, custo, margem });
-      tc += custo; tv += pu * q;
+    const G = clamp(num($('pg').value),0,99.99), auto = markupDe(G);
+    const M = $('pm').value.trim() === '' ? auto : Math.max(0,num($('pm').value));
+    $('pm').placeholder = f2(auto); $('pm').classList.toggle('sobre',$('pm').value.trim() !== '');
+    $('p-vazio').hidden = !!nota; $('p-resumo').hidden = !nota;
+    const alerta = $('p-alerta-fiscal');
+    const pendentes = nota ? nota.itens.filter(i => i.alertaFiscal) : [];
+    alerta.hidden = !pendentes.length;
+    alerta.replaceChildren();
+    if (pendentes.length) {
+      const titulo = document.createElement('strong');
+      titulo.textContent = `⚑ Atenção fiscal — ${pendentes.length} de ${nota.itens.length} itens para conferir`;
+      const texto = document.createElement('p');
+      texto.textContent = 'Há grupos tributários ausentes ou ICMS próprio, PIS e COFINS sem destaque positivo. Isso pode ser normal (isenção, Simples Nacional, substituição tributária etc.). O XML foi carregado normalmente. Confira o custo com o fornecedor ou contador; nenhum imposto foi acrescentado por estimativa.';
+      const detalhes = document.createElement('details'), resumo = document.createElement('summary');
+      resumo.textContent = 'Ver itens e motivos'; detalhes.append(resumo);
+      const lista = document.createElement('ul');
+      pendentes.forEach(i => { const li = document.createElement('li'); li.textContent = `${i.c} — ${i.nome}: ${i.alertaFiscal}`; lista.append(li); });
+      detalhes.append(lista); alerta.append(titulo, texto, detalhes);
+    }
+    if (!nota) return;
+    const N = clamp(num($('pn').value) || 1,1,100), F = Math.max(0,num($('pf').value));
+    const soma = nota.itens.reduce((s,i)=>s+i.prod*N,0) || 1;
+    let tc=0,tv=0;
+    nota.itens.forEach((i,k)=>{
+      const r=rows[k], t=r.td, q=i.qtd, prod=i.prod*N;
+      const ext=(i.ipi+i.st+i.seg+i.outro-i.desc)*N, fr=i.frete*N+F*prod/soma;
+      const custo=prod+ext+fr, cu=q?custo/q:0;
+      const desejada=r.meta ?? G;
+      const base=r.markup ?? (r.meta !== null ? markupDe(desejada) : M);
+      let cents=Math.max(0,Math.round(cu*(1+base/100)*100));
+      if ($('p99').checked && cents>0) cents=Math.ceil((cents-99)/100)*100+99;
+      const pu=r.manualPreco === null ? cents/100 : Math.round(r.manualPreco*100)/100;
+      const p=cu>0?100*(pu/cu-1):0;
+      r.preco.placeholder=f2(pu); r.preco.classList.toggle('sobre',r.manualPreco!==null);
+      if(r.manualPreco===null) r.preco.value='';
+      const margem=pu>0?100*(pu-cu)/pu:0;
+      t[2].textContent=`${q.toLocaleString('pt-BR')} ${i.un}`; t[3].textContent=brl(cu);
+      t[7].textContent=brl(custo); t[8].textContent=brl(pu*q-custo); t[9].textContent=f2(margem)+'%';
+      r.campos.forEach((inp,j)=>{
+        const v=j===0?desejada:p; const manual=j===0?r.meta:r.markup;
+        inp.placeholder=f2(v); inp.classList.toggle('sobre',manual !== null);
+        if(j===1 && document.activeElement!==inp) inp.value = r.manualPreco!==null || manual!==null ? f2(p) : '';
+        else if(manual === null && document.activeElement!==inp) inp.value='';
+      });
+      [prod,i.ipi*N,i.st*N,fr,i.seg*N,i.outro*N,-i.desc*N,i.emb*N].forEach((v,j)=>r.valores[j].textContent=q?brl(v/q):'—');
+      Object.assign(r,{q,cu,p,pu,custo,margem,desejada}); tc+=custo; tv+=pu*q;
     });
-    tf.innerHTML = `<tr><td colspan="8"><b>Totais</b></td><td></td><td></td><td class="n"><b>Venda ${f2(tv)}</b></td><td class="n"><b>${f2(tc)}</b></td><td class="n"><b>${f2(tv - tc)}</b></td><td class="n"><b>${f2(tv > 0 ? 100 * (tv - tc) / tv : 0)}%</b></td></tr>`;
+    $('p-resumo').innerHTML = [['Custo total',brl(tc)],['Venda total',brl(tv)],['Lucro bruto',brl(tv-tc)],['Margem real',f2(tv>0?100*(tv-tc)/tv:0)+'%']].map(([l,v])=>`<div class="glass"><small>${l}</small><strong>${v}</strong></div>`).join('');
   }
 
   // CSV para Excel (separador ;, vírgula decimal, acentos ok). Texto que começa com = + - @ é neutralizado.
@@ -126,21 +189,80 @@
     const s = v => `"${String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
     const t = v => /^\d+$/.test(v) ? `="${v}"` : s(v);
     const d = v => v.toFixed(2).replace('.', ',');
-    const L = [['Código', 'Descrição', 'NCM', 'Qtd', 'Un', 'Custo unit.', 'Markup %', 'Preço final unit.', 'Custo total', 'Preço total', 'Lucro', 'Margem real %'].map(s).join(';')];
+    const L = [['Código', 'Descrição', 'NCM', 'Qtd', 'Un', 'Preço final unit.'].map(s).join(';')];
     nota.itens.forEach((i, k) => {
       const r = rows[k];
-      L.push([t(i.c), s(i.nome), t(i.ncm), String(r.q).replace('.', ','), s(i.un), d(r.cu), d(r.p), d(r.pu), d(r.custo), d(r.pu * r.q), d(r.pu * r.q - r.custo), d(r.margem)].join(';'));
+      L.push([t(i.c), s(i.nome), t(i.ncm), String(r.q).replace('.', ','), s(i.un), d(r.pu)].join(';'));
     });
+    L.push('', ['', '', '', '', s('Lucro bruto total'), d(rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0))].join(';'));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['\ufeff' + L.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
     a.download = `precificacao-nota-${nota.numero}.csv`; a.click(); URL.revokeObjectURL(a.href);
   }
 
+  function exportarExcel() {
+    if (!nota) return;
+    const esc = v => String(v).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const cell = (v,style='Texto',type='String',extra='') => `<Cell ss:StyleID="${style}" ${extra}><Data ss:Type="${type}">${esc(v)}</Data></Cell>`;
+    const row = (cells, height) => `<Row${height ? ` ss:AutoFitHeight="0" ss:Height="${height}"` : ''}>${cells.join('')}</Row>`;
+    // Reserva altura para descrições longas, inclusive palavras sem espaços.
+    const altura = nome => {
+      const linhas = String(nome).split(/\r?\n/).reduce((sum, linha) => {
+        let n = 1, usados = 0;
+        for (const palavra of linha.split(/\s+/)) {
+          const tamanho = [...palavra].length;
+          if (usados && usados + 1 + tamanho > 48) { n++; usados = 0; }
+          if (usados) usados++;
+          usados += tamanho;
+          while (usados > 48) { n++; usados -= 48; }
+        }
+        return sum + n;
+      }, 0);
+      return Math.min(400, Math.max(19, linhas * 13 + 5));
+    };
+    const total=rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0);
+    const xml=`<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" xmlns:x="urn:schemas-microsoft-com:office:excel">
+<Styles>
+<Style ss:ID="Default" ss:Name="Normal"><Font ss:FontName="Calibri" ss:Size="10"/><Alignment ss:Vertical="Center"/></Style>
+<Style ss:ID="Titulo"><Font ss:Bold="1" ss:Size="14" ss:Color="#FFFFFF"/><Interior ss:Color="#24201E" ss:Pattern="Solid"/></Style>
+<Style ss:ID="Cab"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Font ss:Bold="1" ss:Color="#23150B"/><Interior ss:Color="#FF9A42" ss:Pattern="Solid"/></Style>
+<Style ss:ID="Texto"><Alignment ss:Vertical="Center" ss:WrapText="1"/></Style>
+<Style ss:ID="Preco"><Font ss:Bold="1"/><Interior ss:Color="#FFF0E2" ss:Pattern="Solid"/><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
+<Style ss:ID="Total"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#24201E" ss:Pattern="Solid"/><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
+</Styles><Worksheet ss:Name="Preços"><Table>
+${[80,365,82,55,42,110].map(w=>`<Column ss:Width="${w}"/>`).join('')}
+${row([cell('PRECIFICAÇÃO — NF '+nota.numero,'Titulo','String','ss:MergeAcross="5"')],24)}
+${row([cell(nota.emitente,'Texto','String','ss:MergeAcross="5"')])}<Row/>
+${row(['Código','Descrição','NCM','Qtd','Un','Preço final unit.'].map(v=>cell(v,'Cab')),24)}
+${nota.itens.map((i,k)=>row([cell(i.c),cell(i.nome),cell(i.ncm),cell(rows[k].q,'Texto','Number'),cell(i.un),cell(rows[k].pu,'Preco','Number')],altura(i.nome))).join('')}
+<Row/>${row([cell('LUCRO BRUTO TOTAL','Total','String','ss:MergeAcross="4"'),cell(Math.round(total*100)/100,'Total','Number')],23)}
+</Table>
+<x:WorksheetOptions>
+  <x:PageSetup>
+    <x:Layout x:Orientation="Landscape"/>
+    <x:Header x:Margin="0.1"/>
+    <x:Footer x:Margin="0.1"/>
+    <x:PageMargins x:Bottom="0.25" x:Left="0.25" x:Right="0.25" x:Top="0.25"/>
+  </x:PageSetup>
+  <x:FitToPage/>
+  <x:Print>
+    <x:PaperSizeIndex>9</x:PaperSizeIndex>
+    <x:FitWidth>1</x:FitWidth>
+    <x:FitHeight>1</x:FitHeight>
+  </x:Print>
+</x:WorksheetOptions>
+</Worksheet></Workbook>`;
+    const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([xml],{type:'application/vnd.ms-excel;charset=utf-8'}));
+    a.download=`precificacao-nota-${nota.numero}.xml`; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+  $('px').onclick=exportarExcel;
+  $('p99').onchange=pintar;
   ['pg', 'pn', 'pf', 'pm'].forEach(id => { $(id).oninput = pintar; });
   $('pv').onchange = e => $('tp').classList.toggle('ver', e.target.checked);
   $('pe').onclick = exportar;
   $('pl').onclick = () => {
-    nota = cte = null; rows = [];
+    nota = cte = null; rows = []; $('p99').checked=false;
     ['pg', 'pn', 'pf', 'pm'].forEach(id => { $(id).value = ''; });
     $('tp').tHead.replaceChildren(); $('tp').tBodies[0].replaceChildren(); $('pw').textContent = ''; pintar();
   };
