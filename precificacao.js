@@ -34,7 +34,7 @@
     </div>
     <details class="p-ajuda"><summary>Como funcionam os cálculos</summary><p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Lucro desejado é a sua meta; markup manual altera o preço sem mudar essa meta. A margem real mostra o resultado. Apague o markup individual para voltar ao automático. Edite o preço final para fixá-lo; apague o campo para voltar ao cálculo. O arredondamento automático sobe para o próximo final ,99 e respeita preços manuais.</p></details>
     <div id="p-resumo" class="p-resumo" hidden></div>
-    <div class="wrap glass p-tabela"><table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table><p id="p-vazio" class="p-vazio">Importe uma nota XML para começar a precificação.</p></div>`;
+  <table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table><p id="p-vazio" class="p-vazio"></p></div>`;
   document.querySelector('main').append(sec);
 
   // Ausência de destaque não prova ausência de tributo no custo. Apenas sinaliza revisão.
