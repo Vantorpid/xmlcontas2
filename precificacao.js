@@ -13,9 +13,9 @@
   sec.id = 'v-precificacao'; sec.hidden = true;
   sec.innerHTML = `
     <h1>Tabela de precificação</h1>
-    <p class="mut">Solte o XML da nota de compra e, se tiver, o da transportadora (CT-e). Nada fica salvo: ao recarregar a página, tudo some.</p>
-    <div id="pz" class="glass zona" tabindex="0" role="button">Solte os XMLs aqui ou clique para escolher<br><small id="ps"></small></div>
-    <input id="pa" type="file" accept=".xml" multiple hidden>
+    <p class="mut">Solte o XML ou ZIP da nota de compra e, se tiver, o da transportadora (CT-e). Nada fica salvo: ao recarregar a página, tudo some.</p>
+    <div id="pz" class="glass zona" tabindex="0" role="button">Solte os XMLs ou ZIPs aqui ou clique para escolher<br><small id="ps"></small></div>
+    <input id="pa" type="file" accept=".xml,.zip" multiple hidden>
     <div id="pw" class="mut" role="status"></div>
     <div id="p-alerta-fiscal" class="p-alerta-fiscal" role="status" hidden></div>
     <div class="ctl glass">
@@ -34,7 +34,7 @@
     </div>
     <details class="p-ajuda"><summary>Como funcionam os cálculos</summary><p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Lucro desejado é a sua meta; markup manual altera o preço sem mudar essa meta. A margem real mostra o resultado. Apague o markup individual para voltar ao automático. Edite o preço final para fixá-lo; apague o campo para voltar ao cálculo. O arredondamento automático sobe para o próximo final ,99 e respeita preços manuais.</p></details>
     <div id="p-resumo" class="p-resumo" hidden></div>
-  <table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table><p id="p-vazio" class="p-vazio"></p></div>`;
+    <div class="wrap glass p-tabela"><table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table><p id="p-vazio" class="p-vazio">Importe uma nota XML ou ZIP para começar a precificação.</p></div>`;
   document.querySelector('main').append(sec);
 
   // Ausência de destaque não prova ausência de tributo no custo. Apenas sinaliza revisão.
@@ -77,18 +77,35 @@
   async function receber(files) {
     if (enviando) return;
     $('p-envio-status').textContent='';
-    const av = [];
-    for (const f of [...files].filter(f => /\.xml$/i.test(f.name))) {
+    const expansao = await window.expandirXML([...files]);
+    const av = [...expansao.erros], notasLidas = [], ctesLidos = [];
+    for (const f of expansao.files) {
       try {
         const doc = new DOMParser().parseFromString(await f.text(), 'application/xml');
         if (doc.getElementsByTagName('parsererror').length) throw new Error('XML inválido');
-        if (doc.getElementsByTagNameNS('*', 'infCte')[0]) { cte = lerCte(doc); $('pf').value = f2(cte.valor); }
+        if (doc.getElementsByTagNameNS('*', 'infCte')[0]) { ctesLidos.push(lerCte(doc)); }
         else if (doc.getElementsByTagNameNS('*', 'infNFe')[0]) {
-          nota = lerNota(doc); montar();
-          const s = nota.itens.reduce((a, i) => a + i.prod + i.ipi + i.st + i.frete + i.seg + i.outro - i.desc, 0);
-          if (Math.abs(s - nota.total) > 0.05) av.push(`Aviso: os itens somam ${brl(s)} e o total da nota é ${brl(nota.total)}. Confira.`);
+          const lida = lerNota(doc); notasLidas.push(lida);
+          const s = lida.itens.reduce((a, i) => a + i.prod + i.ipi + i.st + i.frete + i.seg + i.outro - i.desc, 0);
+          if (Math.abs(s - lida.total) > 0.05) av.push(`Aviso: os itens somam ${brl(s)} e o total da nota é ${brl(lida.total)}. Confira.`);
         } else throw new Error('não é NF-e nem CT-e');
       } catch (e) { av.push(`${f.name}: ${e.message}`); }
+    }
+    const unicas = [...new Map(notasLidas.map(n=>[n.chave || n.numero+'|'+n.emitente,n])).values()];
+    if (unicas.length) {
+      let escolhida = unicas[0];
+      if (unicas.length > 1) {
+        const escolha = prompt('Escolha a nota para precificar (digite o número da opção):\n'+unicas.map((n,i)=>`${i+1}. NF ${n.numero} — ${n.emitente}`).join('\n'));
+        if (escolha === null || !/^\d+$/.test(escolha.trim()) || !unicas[Number(escolha)-1]) { $('pw').textContent='Importação cancelada: escolha uma nota válida.'; return; }
+        escolhida = unicas[Number(escolha)-1];
+      }
+      nota = escolhida; cte = null; $('pf').value=''; montar();
+    }
+    if (ctesLidos.length) {
+      const compativeis = ctesLidos.filter(c=>nota && c.chaves.includes(nota.chave));
+      const escolhido = compativeis.length === 1 ? compativeis[0] : ctesLidos.length === 1 && (!nota || !ctesLidos[0].chaves.length) ? ctesLidos[0] : null;
+      if (escolhido) { cte=escolhido; $('pf').value=f2(cte.valor); }
+      else av.push('CT-e não aplicado automaticamente: confira o frete da nota selecionada.');
     }
     if (cte && nota && cte.chaves.length && !cte.chaves.includes(nota.chave)) av.push('Atenção: este CT-e não cita a nota carregada.');
     $('pw').textContent = av.join(' | '); pintar();
@@ -270,21 +287,34 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(i.
     const a = document.createElement('a'); a.href = URL.createObjectURL(arquivo);
     a.download = arquivo.name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
+  // PDF A4 paisagem, sem barras gráficas: chave e EAN em texto.
+  function gerarPDF() {
+    if (!nota) return null;
+    if (!window.jspdf?.jsPDF) throw new Error('Biblioteca PDF indisponível. Recarregue a página.');
+    const {jsPDF}=window.jspdf;
+    const total=rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0);
+    const dados=nota.itens.map((i,k)=>[i.c,i.ean||'—',i.nome,i.ncm,String(rows[k].q).replace('.',','),i.un,brl(rows[k].pu)]);
+    let doc;
+    for (const tamanho of [10,9,8,7]) {
+      doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4',compress:true});
+      if(typeof doc.autoTable!=='function') throw new Error('Biblioteca de tabela PDF indisponível.');
+      const fornecedor=doc.splitTextToSize('Fornecedor: '+nota.emitente,281);
+      const inicio=29+fornecedor.length*4;
+      doc.autoTable({startY:inicio,margin:{top:inicio,left:8,right:8,bottom:19},head:[['Código','EAN','Descrição','NCM','Qtd.','Un.','Preço final unit.']],body:dados,theme:'plain',showHead:'everyPage',rowPageBreak:'avoid',styles:{font:'helvetica',fontSize:tamanho,cellPadding:1.2,overflow:'linebreak',textColor:25,lineColor:215,lineWidth:0.1},headStyles:{fillColor:245,textColor:20,fontStyle:'bold'},columnStyles:{0:{cellWidth:25},1:{cellWidth:34},2:{cellWidth:112},3:{cellWidth:25},4:{cellWidth:20,halign:'right'},5:{cellWidth:18},6:{cellWidth:47,halign:'right',fontStyle:'bold'}},didDrawPage:()=>{
+        doc.setTextColor(25);doc.setFont('helvetica','bold');doc.setFontSize(15);doc.text('LOJÃO FÊNIX | PRECIFICAÇÃO',8,12);doc.text('NF-e '+nota.numero,289,12,{align:'right'});
+        doc.setDrawColor(130);doc.line(8,15,289,15);doc.setFont('helvetica','normal');doc.setFontSize(9);doc.text(fornecedor,8,20);doc.text('Chave de acesso NF-e: '+(nota.chave||'Não informada'),8,23+fornecedor.length*4);
+      }});
+      if(doc.getNumberOfPages()===1 || tamanho===7) break;
+    }
+    const paginas=doc.getNumberOfPages();
+    for(let i=1;i<=paginas;i++){doc.setPage(i);doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(90);doc.text('Lojão Fênix | Controle interno',8,204);doc.text(i+'/'+paginas,289,204,{align:'right'});}
+    doc.setPage(paginas);doc.setFont('helvetica','bold');doc.setFontSize(11);doc.setTextColor(20);doc.text('LUCRO BRUTO TOTAL: '+brl(total),289,198,{align:'right'});
+    return new File([doc.output('arraybuffer')],`precificacao-nota-${nota.numero.replace(/[^0-9]/g,'')||'sem-numero'}.pdf`,{type:'application/pdf'});
+  }
   function imprimir() {
     if (!nota) return;
-    const esc = v => String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-    const w = window.open('', '_blank');
-    if (!w) { $('p-envio-status').textContent='Permita a abertura de janelas para imprimir.'; return; }
-    const total=rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0);
-    w.document.write(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Precificação NF ${esc(nota.numero)}</title><style>
-    @page{size:A4 landscape;margin:6.35mm}body{font:10pt Arial;color:#222;margin:0}h1{font-size:16pt;margin:0 0 5pt;border-bottom:1px solid #999;padding-bottom:5pt}p{margin:4pt 0}table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:10pt}th,td{padding:3pt 4pt;border-bottom:1px solid #ccc;text-align:left;overflow-wrap:anywhere}th{font-size:9pt}td:last-child,th:last-child{text-align:right;font-weight:bold}tr{break-inside:avoid}footer{text-align:right;margin-top:10pt;font-weight:bold}thead{display:table-header-group}</style>
-    <h1>PRECIFICAÇÃO — NF ${esc(nota.numero)}</h1><p>${esc(nota.emitente)}</p><p>Chave de acesso NF-e: ${esc(nota.chave || 'Não informada')}</p><table><colgroup>${[9,14,39,11,7,6,14].map(x=>`<col style="width:${x}%">`).join('')}</colgroup><thead><tr>${['Código','Código de barras','Descrição','NCM','Qtd','Un','Preço final unit.'].map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${nota.itens.map((i,k)=>`<tr>${[i.c,i.ean||'—',i.nome,i.ncm,rows[k].q,i.un,brl(rows[k].pu)].map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table><footer>Lucro bruto total: ${esc(brl(total))}</footer></html>`);
-    w.document.close();
-    // A4 paisagem: área útil aproximada de 1074 × 745 CSS px.
-    w.document.body.style.width='1070px';
-    const altura = w.document.body.scrollHeight;
-    if (altura > 730) w.document.body.style.zoom=String(730/altura);
-    w.focus(); w.print();
+    try { const arquivo=gerarPDF(); const url=URL.createObjectURL(arquivo); const w=window.open(url,'_blank'); if(!w) { URL.revokeObjectURL(url); throw new Error('Permita a abertura de janelas para imprimir.'); } setTimeout(()=>URL.revokeObjectURL(url),120000); }
+    catch(e){ $('p-envio-status').textContent=e.message; }
   }
   function pedirChave() {
     return new Promise(resolve => {
@@ -300,9 +330,10 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(i.
     if (!nota || enviando) return;
     if (!chaveEnvio) chaveEnvio = await pedirChave();
     if (!chaveEnvio) return;
-    const arquivo=gerarExcel(), status=$('p-envio-status');
+    const status=$('p-envio-status');
+    let arquivo; try { arquivo=gerarPDF(); } catch(e) { status.textContent=e.message; return; }
     const form=new FormData(); form.append('arquivo',arquivo); form.append('chave',chaveEnvio);
-    form.append('legenda',`Lojão Fênix — NF ${nota.numero}\n${nota.emitente}\n${nota.itens.length} produtos`);
+    form.append('legenda',`Lojão Fênix — NF ${nota.numero}\n${nota.emitente}\n${nota.itens.length} produtos\nChave de acesso NF-e: ${nota.chave || 'Não informada'}`);
     enviando=true; pintar(); status.textContent='Enviando…'; status.dataset.estado='';
     try {
       const res=await fetch('https://fenix-precificacoes.brenoljfenix.workers.dev/',{method:'POST',body:form});
@@ -338,4 +369,3 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(i.
   }, true));
   pintar();
 })();
-async 

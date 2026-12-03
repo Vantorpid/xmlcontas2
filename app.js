@@ -44,9 +44,10 @@ function ler(texto) {
 
 // Nota nova com duplicatas entra direto como "aceita". Sem duplicata fica "pendente" para revisão em Notas.
 async function importar(files) {
-  files = [...files].filter(f => /\.xml$/i.test(f.name));
-  if (!files.length) return aviso('Nenhum arquivo .xml encontrado.');
-  let aceitas = 0, rev = 0, ign = 0, lx = 0; const erros = [];
+  const expansao = await window.expandirXML([...files]);
+  files = expansao.files;
+  if (!files.length) return aviso(expansao.erros.join('; ') || 'Nenhum XML encontrado.');
+  let aceitas = 0, rev = 0, ign = 0, lx = 0; const erros = [...expansao.erros];
   for (const f of files) {
     try {
       const n = ler(await f.text());

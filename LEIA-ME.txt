@@ -1,0 +1,23 @@
+FÊNIX V8 — ZIP + PDF no Telegram
+
+1. Guarde uma cópia da versão V7 funcionando.
+2. Cloudflare: substitua o código do Worker pelo worker.js e clique em Deploy.
+   Mantenha TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, CHAVE_ENVIO e SITE_ORIGIN.
+   SITE_ORIGIN = https://vantorpid.github.io
+3. GitHub: substitua index.html, app.js, precificacao.js, precificacao.css e style.css.
+   Acrescente importacao.js na mesma pasta. NÃO publique worker.js nem este manual.
+4. Atualize com Ctrl+F5. Importe ZIP ou XML e envie uma nota de teste.
+
+Enviar precificação: PDF A4 paisagem, margens 8 mm, fundo branco, cabeçalho
+com número, fornecedor e chave da NF-e. EANs em texto. Lucro bruto no final.
+A mensagem Telegram inclui a chave NF-e de 44 dígitos, não linha de boleto.
+CSV e Excel permanecem. Imprimir abre o PDF pronto para Ctrl+P.
+Se houver muitas linhas, o PDF usa páginas adicionais para legibilidade.
+ZIP: até 300 XMLs e 32 MB descompactados por importação; aceita XMLs em subpastas.
+Se houver várias NF-e, escolha uma para precificar. Montador importa todas.
+CT-e só aplicado automaticamente quando associado à nota ou sem chave de referência
+em um único CT-e. Confira o frete. Uma nova NF-e limpa o frete anterior.
+Bibliotecas externas com versões fixadas via jsDelivr: JSZip 3.10.1,
+jsPDF 3.0.4 e AutoTable 5.0.2. Necessita conexão para carregá-las.
+Código validado com node --check. Não foi possível executar bibliotecas CDN neste
+ambiente; teste PDF e envio real antes de colocar em produção.
