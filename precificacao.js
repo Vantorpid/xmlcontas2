@@ -7,7 +7,7 @@
   const f2 = v => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const tx = (e, t) => { const n = e && e.getElementsByTagNameNS('*', t)[0]; return n ? n.textContent.trim() : ''; };
   const tags = (e, t) => [...e.getElementsByTagNameNS('*', t)];
-  let nota = null, cte = null, rows = [];
+  let nota = null, cte = null, rows = [], chaveEnvio = "", enviando = false;
 
   const sec = document.createElement('section');
   sec.id = 'v-precificacao'; sec.hidden = true;
@@ -20,14 +20,19 @@
     <div id="p-alerta-fiscal" class="p-alerta-fiscal" role="status" hidden></div>
     <div class="ctl glass">
       <label>Lucro desejado sobre venda (%)<input id="pg" class="campo" inputmode="decimal" placeholder="0"></label>
-      <label>Multiplicador da nota (ex.: 2,5)<input id="pn" class="campo" inputmode="decimal" placeholder="1"></label>
       <label>Frete da transportadora (R$)<input id="pf" class="campo" inputmode="decimal" placeholder="0,00"></label>
+      <label>Multiplicador da nota (ex.: 2,5)<input id="pn" class="campo" inputmode="decimal" placeholder="1"></label>
       <label>Markup geral (%)<input id="pm" class="campo" inputmode="decimal" placeholder="0"></label>
       <label class="chkl"><input id="pv" type="checkbox"> Mostrar composição</label>
       <label class="chkl"><input id="p99" type="checkbox"> Arredondar para final ,99</label>
-      <button id="pe" class="pri">Exportar CSV</button><button id="px">Excel formatado</button><button id="pl">Nova precificação</button>
+      <div class="p-acoes">
+        <button id="p-enviar" class="pri" type="button">➤ Enviar precificação</button>
+        <div class="p-secundarias"><button id="px" type="button">↓ Baixar Excel</button><button id="p-imprimir" type="button">Imprimir</button><button id="pe" type="button">CSV</button></div>
+        <button id="pl" type="button">Nova precificação</button>
+        <div id="p-envio-status" role="status" aria-live="polite"></div>
+      </div>
     </div>
-    <p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Lucro desejado é a sua meta; markup manual altera o preço sem mudar essa meta. A margem real mostra o resultado. Apague o markup individual para voltar ao automático. Edite o preço final para fixá-lo; apague o campo para voltar ao cálculo. O arredondamento automático sobe para o próximo final ,99 e respeita preços manuais.</p>
+    <details class="p-ajuda"><summary>Como funcionam os cálculos</summary><p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Lucro desejado é a sua meta; markup manual altera o preço sem mudar essa meta. A margem real mostra o resultado. Apague o markup individual para voltar ao automático. Edite o preço final para fixá-lo; apague o campo para voltar ao cálculo. O arredondamento automático sobe para o próximo final ,99 e respeita preços manuais.</p></details>
     <div id="p-resumo" class="p-resumo" hidden></div>
     <div class="wrap glass p-tabela"><table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table><p id="p-vazio" class="p-vazio">Importe uma nota XML para começar a precificação.</p></div>`;
   document.querySelector('main').append(sec);
@@ -48,7 +53,7 @@
     const inf = doc.getElementsByTagNameNS('*', 'infNFe')[0];
     const itens = tags(doc, 'det').map(d => {
       const g = t => parseFloat(tx(d, t)) || 0;
-      return { c: tx(d, 'cProd'), nome: tx(d, 'xProd'), ncm: tx(d, 'NCM'), un: tx(d, 'uCom'), qtd: g('qCom'),
+      return { ean: [tx(d,'cEAN'),tx(d,'cEANTrib')].find(v => /^\d{8,14}$/.test(v)) || '', c: tx(d, 'cProd'), nome: tx(d, 'xProd'), ncm: tx(d, 'NCM'), un: tx(d, 'uCom'), qtd: g('qCom'),
         alertaFiscal: revisarTributos(d), prod: g('vProd'), ipi: g('vIPI'), st: g('vICMSST') + g('vFCPST'), frete: g('vFrete'), seg: g('vSeg'),
         outro: g('vOutro'), desc: g('vDesc'), emb: g('vICMS') + g('vPIS') + g('vCOFINS') };
     });
@@ -70,6 +75,8 @@
   }
 
   async function receber(files) {
+    if (enviando) return;
+    $('p-envio-status').textContent='';
     const av = [];
     for (const f of [...files].filter(f => /\.xml$/i.test(f.name))) {
       try {
@@ -152,6 +159,8 @@
       pendentes.forEach(i => { const li = document.createElement('li'); li.textContent = `${i.c} — ${i.nome}: ${i.alertaFiscal}`; lista.append(li); });
       detalhes.append(lista); alerta.append(titulo, texto, detalhes);
     }
+    ['p-enviar','px','pe','p-imprimir'].forEach(id => $(id).disabled = !nota || enviando);
+    $('pl').disabled = enviando;
     if (!nota) return;
     const N = clamp(num($('pn').value) || 1,1,100), F = Math.max(0,num($('pf').value));
     const soma = nota.itens.reduce((s,i)=>s+i.prod*N,0) || 1;
@@ -189,19 +198,19 @@
     const s = v => `"${String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
     const t = v => /^\d+$/.test(v) ? `="${v}"` : s(v);
     const d = v => v.toFixed(2).replace('.', ',');
-    const L = [['Código', 'Descrição', 'NCM', 'Qtd', 'Un', 'Preço final unit.'].map(s).join(';')];
+    const L = [['Código', 'Código de barras', 'Descrição', 'NCM', 'Qtd', 'Un', 'Preço final unit.'].map(s).join(';')];
     nota.itens.forEach((i, k) => {
       const r = rows[k];
-      L.push([t(i.c), s(i.nome), t(i.ncm), String(r.q).replace('.', ','), s(i.un), d(r.pu)].join(';'));
+      L.push([t(i.c), t(i.ean), s(i.nome), t(i.ncm), String(r.q).replace('.', ','), s(i.un), d(r.pu)].join(';'));
     });
-    L.push('', ['', '', '', '', s('Lucro bruto total'), d(rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0))].join(';'));
+    L.push('', ['', '', '', '', '', s('Lucro bruto total'), d(rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0))].join(';'));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['\ufeff' + L.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
     a.download = `precificacao-nota-${nota.numero}.csv`; a.click(); URL.revokeObjectURL(a.href);
   }
 
-  function exportarExcel() {
-    if (!nota) return;
+  function gerarExcel() {
+    if (!nota) return null;
     const esc = v => String(v).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     const cell = (v,style='Texto',type='String',extra='') => `<Cell ss:StyleID="${style}" ${extra}><Data ss:Type="${type}">${esc(v)}</Data></Cell>`;
     const row = (cells, height) => `<Row${height ? ` ss:AutoFitHeight="0" ss:Height="${height}"` : ''}>${cells.join('')}</Row>`;
@@ -211,10 +220,10 @@
         let n = 1, usados = 0;
         for (const palavra of linha.split(/\s+/)) {
           const tamanho = [...palavra].length;
-          if (usados && usados + 1 + tamanho > 48) { n++; usados = 0; }
+          if (usados && usados + 1 + tamanho > 40) { n++; usados = 0; }
           if (usados) usados++;
           usados += tamanho;
-          while (usados > 48) { n++; usados -= 48; }
+          while (usados > 40) { n++; usados -= 40; }
         }
         return sum + n;
       }, 0);
@@ -225,18 +234,19 @@
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" xmlns:x="urn:schemas-microsoft-com:office:excel">
 <Styles>
 <Style ss:ID="Default" ss:Name="Normal"><Font ss:FontName="Calibri" ss:Size="10"/><Alignment ss:Vertical="Center"/></Style>
-<Style ss:ID="Titulo"><Font ss:Bold="1" ss:Size="14" ss:Color="#FFFFFF"/><Interior ss:Color="#24201E" ss:Pattern="Solid"/></Style>
-<Style ss:ID="Cab"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Font ss:Bold="1" ss:Color="#23150B"/><Interior ss:Color="#FF9A42" ss:Pattern="Solid"/></Style>
+<Style ss:ID="Titulo"><Font ss:Bold="1" ss:Size="14" ss:Color="#24201E"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#B0B0B0"/></Borders></Style>
+<Style ss:ID="Cab"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Font ss:Bold="1" ss:Color="#23150B"/><Interior ss:Color="#F2F2F2" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#B0B0B0"/></Borders></Style>
 <Style ss:ID="Texto"><Alignment ss:Vertical="Center" ss:WrapText="1"/></Style>
-<Style ss:ID="Preco"><Font ss:Bold="1"/><Interior ss:Color="#FFF0E2" ss:Pattern="Solid"/><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
-<Style ss:ID="Total"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#24201E" ss:Pattern="Solid"/><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
+<Style ss:ID="Preco"><Font ss:Bold="1"/><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
+<Style ss:ID="Total"><Font ss:Bold="1" ss:Color="#24201E"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#B0B0B0"/></Borders><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
 </Styles><Worksheet ss:Name="Preços"><Table>
-${[80,365,82,55,42,110].map(w=>`<Column ss:Width="${w}"/>`).join('')}
-${row([cell('PRECIFICAÇÃO — NF '+nota.numero,'Titulo','String','ss:MergeAcross="5"')],24)}
-${row([cell(nota.emitente,'Texto','String','ss:MergeAcross="5"')])}<Row/>
-${row(['Código','Descrição','NCM','Qtd','Un','Preço final unit.'].map(v=>cell(v,'Cab')),24)}
-${nota.itens.map((i,k)=>row([cell(i.c),cell(i.nome),cell(i.ncm),cell(rows[k].q,'Texto','Number'),cell(i.un),cell(rows[k].pu,'Preco','Number')],altura(i.nome))).join('')}
-<Row/>${row([cell('LUCRO BRUTO TOTAL','Total','String','ss:MergeAcross="4"'),cell(Math.round(total*100)/100,'Total','Number')],23)}
+${[65,100,320,65,45,34,100].map(w=>`<Column ss:Width="${w}"/>`).join('')}
+${row([cell('PRECIFICAÇÃO — NF '+nota.numero,'Titulo','String','ss:MergeAcross="6"')],24)}
+${row([cell(nota.emitente,'Texto','String','ss:MergeAcross="6"')],altura(nota.emitente))}
+${row([cell('Chave de acesso NF-e: '+(nota.chave || 'Não informada'),'Texto','String','ss:MergeAcross="6"')],19)}<Row/>
+${row(['Código','Código de barras','Descrição','NCM','Qtd','Un','Preço final unit.'].map(v=>cell(v,'Cab')),24)}
+${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(i.ncm),cell(rows[k].q,'Texto','Number'),cell(i.un),cell(rows[k].pu,'Preco','Number')],altura(i.nome))).join('')}
+<Row/>${row([cell('LUCRO BRUTO TOTAL','Total','String','ss:MergeAcross="5"'),cell(Math.round(total*100)/100,'Total','Number')],23)}
 </Table>
 <x:WorksheetOptions>
   <x:PageSetup>
@@ -253,16 +263,65 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.nome),cell(i.ncm),cell(rows[k].q,'
   </x:Print>
 </x:WorksheetOptions>
 </Worksheet></Workbook>`;
-    const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([xml],{type:'application/vnd.ms-excel;charset=utf-8'}));
-    a.download=`precificacao-nota-${nota.numero}.xml`; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    return new File([xml],`precificacao-nota-${nota.numero.replace(/[^0-9]/g,'') || 'sem-numero'}.xml`,{type:'application/vnd.ms-excel'});
   }
+  function exportarExcel() {
+    const arquivo = gerarExcel(); if (!arquivo) return;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(arquivo);
+    a.download = arquivo.name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+  function imprimir() {
+    if (!nota) return;
+    const esc = v => String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const w = window.open('', '_blank');
+    if (!w) { $('p-envio-status').textContent='Permita a abertura de janelas para imprimir.'; return; }
+    const total=rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0);
+    w.document.write(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Precificação NF ${esc(nota.numero)}</title><style>
+    @page{size:A4 landscape;margin:6.35mm}body{font:10pt Arial;color:#222;margin:0}h1{font-size:16pt;margin:0 0 5pt;border-bottom:1px solid #999;padding-bottom:5pt}p{margin:4pt 0}table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:10pt}th,td{padding:3pt 4pt;border-bottom:1px solid #ccc;text-align:left;overflow-wrap:anywhere}th{font-size:9pt}td:last-child,th:last-child{text-align:right;font-weight:bold}tr{break-inside:avoid}footer{text-align:right;margin-top:10pt;font-weight:bold}thead{display:table-header-group}</style>
+    <h1>PRECIFICAÇÃO — NF ${esc(nota.numero)}</h1><p>${esc(nota.emitente)}</p><p>Chave de acesso NF-e: ${esc(nota.chave || 'Não informada')}</p><table><colgroup>${[9,14,39,11,7,6,14].map(x=>`<col style="width:${x}%">`).join('')}</colgroup><thead><tr>${['Código','Código de barras','Descrição','NCM','Qtd','Un','Preço final unit.'].map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${nota.itens.map((i,k)=>`<tr>${[i.c,i.ean||'—',i.nome,i.ncm,rows[k].q,i.un,brl(rows[k].pu)].map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table><footer>Lucro bruto total: ${esc(brl(total))}</footer></html>`);
+    w.document.close();
+    // A4 paisagem: área útil aproximada de 1074 × 745 CSS px.
+    w.document.body.style.width='1070px';
+    const altura = w.document.body.scrollHeight;
+    if (altura > 730) w.document.body.style.zoom=String(730/altura);
+    w.focus(); w.print();
+  }
+  function pedirChave() {
+    return new Promise(resolve => {
+      const dlg=document.createElement('dialog'); dlg.className='p-dialog glass';
+      dlg.innerHTML='<form method="dialog"><h2>Autorizar envio</h2><label>Chave de envio<input class="campo" type="password" autocomplete="off" required autofocus></label><div><button type="button" class="p-cancelar">Cancelar</button><button class="pri" value="ok">Continuar</button></div></form>';
+      sec.append(dlg); const campo=dlg.querySelector('input');
+      dlg.querySelector('.p-cancelar').onclick=()=>dlg.close('cancel');
+      dlg.addEventListener('close',()=>{const v=dlg.returnValue==='ok'?campo.value:''; campo.value=''; dlg.remove(); resolve(v);},{once:true});
+      dlg.showModal();
+    });
+  }
+  async function enviar() {
+    if (!nota || enviando) return;
+    if (!chaveEnvio) chaveEnvio = await pedirChave();
+    if (!chaveEnvio) return;
+    const arquivo=gerarExcel(), status=$('p-envio-status');
+    const form=new FormData(); form.append('arquivo',arquivo); form.append('chave',chaveEnvio);
+    form.append('legenda',`Lojão Fênix — NF ${nota.numero}\n${nota.emitente}\n${nota.itens.length} produtos`);
+    enviando=true; pintar(); status.textContent='Enviando…'; status.dataset.estado='';
+    try {
+      const res=await fetch('https://fenix-precificacoes.brenoljfenix.workers.dev/',{method:'POST',body:form});
+      const data=await res.json();
+      if(res.status===403) chaveEnvio='';
+      if(!res.ok || !data.ok) throw new Error(data.erro || 'Envio não confirmado');
+      status.textContent='✓ Precificação enviada ao Telegram.'; status.dataset.estado='ok';
+    } catch(e) { status.textContent='Envio não confirmado: '+e.message+'. Confira o grupo antes de repetir.'; status.dataset.estado='erro'; }
+    finally { enviando=false; pintar(); }
+  }
+  $('p-enviar').onclick=enviar;
+  $('p-imprimir').onclick=imprimir;
   $('px').onclick=exportarExcel;
   $('p99').onchange=pintar;
   ['pg', 'pn', 'pf', 'pm'].forEach(id => { $(id).oninput = pintar; });
   $('pv').onchange = e => $('tp').classList.toggle('ver', e.target.checked);
   $('pe').onclick = exportar;
   $('pl').onclick = () => {
-    nota = cte = null; rows = []; $('p99').checked=false;
+    nota = cte = null; rows = []; $('p99').checked=false; $('pv').checked=false; $('tp').classList.remove('ver'); $('pa').value=''; $('p-envio-status').textContent=''; $('p-envio-status').dataset.estado='';
     ['pg', 'pn', 'pf', 'pm'].forEach(id => { $(id).value = ''; });
     $('tp').tHead.replaceChildren(); $('tp').tBodies[0].replaceChildren(); $('pw').textContent = ''; pintar();
   };
