@@ -338,3 +338,4 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(i.
   }, true));
   pintar();
 })();
+async 
