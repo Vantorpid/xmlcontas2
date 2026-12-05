@@ -75,13 +75,14 @@
   }
 
   async function receber(files) {
-    if (enviando || importando || window.importacaoOcupada()) return;
+    if (enviando || importando || (typeof window.importacaoOcupada === 'function' && window.importacaoOcupada())) return;
     importando = true;
     $('p-envio-status').textContent='';
     $('pw').textContent='Processando arquivos…';
     const av = [], notasLidas = [], ctesLidos = [];
     pintar();
     try {
+      if (typeof window.processarXML !== 'function') throw new Error('Importador não carregado. Atualize a página (Ctrl+F5) e confira importacao-v821.js no GitHub.');
       const tarefa = window.processarXML([...files], (texto, nome, count) => {
         $('pw').textContent=`Processando XML ${count}…`;
         const doc = new DOMParser().parseFromString(texto, 'application/xml');
@@ -364,7 +365,7 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(i.
     ['pg', 'pn', 'pf', 'pm'].forEach(id => { $(id).value = ''; });
     $('tp').tHead.replaceChildren(); $('tp').tBodies[0].replaceChildren(); $('pw').textContent = ''; pintar();
   };
-  $('pz').onclick = () => { if (!importando && !window.importacaoOcupada()) $('pa').click(); };
+  $('pz').onclick = () => { if (!importando && !(typeof window.importacaoOcupada === 'function' && window.importacaoOcupada())) $('pa').click(); };
   $('pz').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('pz').click(); } };
   $('pa').onchange = () => { receber([...$('pa').files]); $('pa').value = ''; };
 
