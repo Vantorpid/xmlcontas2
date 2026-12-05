@@ -7,7 +7,7 @@
   const f2 = v => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const tx = (e, t) => { const n = e && e.getElementsByTagNameNS('*', t)[0]; return n ? n.textContent.trim() : ''; };
   const tags = (e, t) => [...e.getElementsByTagNameNS('*', t)];
-  let nota = null, cte = null, rows = [], chaveEnvio = "", enviando = false;
+  let nota = null, cte = null, rows = [], chaveEnvio = "", enviando = false, importando = false;
 
   const sec = document.createElement('section');
   sec.id = 'v-precificacao'; sec.hidden = true;
@@ -32,7 +32,7 @@
         <div id="p-envio-status" role="status" aria-live="polite"></div>
       </div>
     </div>
-    <details class="p-ajuda"><summary>Como funcionam os cálculos</summary><p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Lucro desejado é a sua meta; markup manual altera o preço sem mudar essa meta. A margem real mostra o resultado. Apague o markup individual para voltar ao automático. Edite o preço final para fixá-lo: a margem individual passa a mostrar a margem efetiva. Apague o preço para recuperar a meta anterior. Editar a margem individual ou o markup libera o preço fixado. O arredondamento automático sobe para o próximo final ,99 e respeita preços manuais.</p></details>
+    <details class="p-ajuda"><summary>Como funcionam os cálculos</summary><p class="mut">Markup automático = margem ÷ (100 − margem) × 100. O frete integra o custo antes do markup. Lucro desejado é a sua meta; markup manual altera o preço sem mudar essa meta. A margem real mostra o resultado. Apague o markup individual para voltar ao automático. Edite o preço final para fixá-lo; apague o campo para voltar ao cálculo. O arredondamento automático sobe para o próximo final ,99 e respeita preços manuais.</p></details>
     <div id="p-resumo" class="p-resumo" hidden></div>
     <div class="wrap glass p-tabela"><table id="tp"><thead></thead><tbody></tbody><tfoot></tfoot></table><p id="p-vazio" class="p-vazio">Importe uma nota XML ou ZIP para começar a precificação.</p></div>`;
   document.querySelector('main').append(sec);
@@ -75,13 +75,16 @@
   }
 
   async function receber(files) {
-    if (enviando) return;
+    if (enviando || importando || window.importacaoOcupada()) return;
+    importando = true;
     $('p-envio-status').textContent='';
-    const expansao = await window.expandirXML([...files]);
-    const av = [...expansao.erros], notasLidas = [], ctesLidos = [];
-    for (const f of expansao.files) {
-      try {
-        const doc = new DOMParser().parseFromString(await f.text(), 'application/xml');
+    $('pw').textContent='Processando arquivos…';
+    const av = [], notasLidas = [], ctesLidos = [];
+    pintar();
+    try {
+      const tarefa = window.processarXML([...files], (texto, nome, count) => {
+        $('pw').textContent=`Processando XML ${count}…`;
+        const doc = new DOMParser().parseFromString(texto, 'application/xml');
         if (doc.getElementsByTagName('parsererror').length) throw new Error('XML inválido');
         if (doc.getElementsByTagNameNS('*', 'infCte')[0]) { ctesLidos.push(lerCte(doc)); }
         else if (doc.getElementsByTagNameNS('*', 'infNFe')[0]) {
@@ -89,8 +92,13 @@
           const s = lida.itens.reduce((a, i) => a + i.prod + i.ipi + i.st + i.frete + i.seg + i.outro - i.desc, 0);
           if (Math.abs(s - lida.total) > 0.05) av.push(`Aviso: os itens somam ${brl(s)} e o total da nota é ${brl(lida.total)}. Confira.`);
         } else throw new Error('não é NF-e nem CT-e');
-      } catch (e) { av.push(`${f.name}: ${e.message}`); }
-    }
+      });
+      files = null;
+      const resultado = await tarefa;
+      av.push(...resultado.erros);
+      if (!resultado.count && !av.length) av.push('Nenhum XML encontrado.');
+    } catch(e) { $('pw').textContent=e.message; return; }
+    finally { importando = false; pintar(); }
     const unicas = [...new Map(notasLidas.map(n=>[n.chave || n.numero+'|'+n.emitente,n])).values()];
     if (unicas.length) {
       let escolhida = unicas[0];
@@ -147,7 +155,7 @@
 
       campos.forEach((inp,j) => inp.oninput = () => {
         const v = inp.value.trim();
-        if (j === 0) { r.meta = v === '' ? null : clamp(num(v),0,99.99); if (r.manualPreco !== null) { r.manualPreco = null; r.markup = null; preco.value = ''; } }
+        if (j === 0) r.meta = v === '' ? null : clamp(num(v),0,99.99);
         else { r.markup = v === '' ? null : num(v); r.manualPreco = null; preco.value = ''; }
         pintar();
       });
@@ -176,8 +184,8 @@
       pendentes.forEach(i => { const li = document.createElement('li'); li.textContent = `${i.c} — ${i.nome}: ${i.alertaFiscal}`; lista.append(li); });
       detalhes.append(lista); alerta.append(titulo, texto, detalhes);
     }
-    ['p-enviar','px','pe','p-imprimir'].forEach(id => $(id).disabled = !nota || enviando);
-    $('pl').disabled = enviando;
+    ['p-enviar','px','pe','p-imprimir'].forEach(id => $(id).disabled = !nota || enviando || importando);
+    $('pl').disabled = enviando || importando;
     if (!nota) return;
     const N = clamp(num($('pn').value) || 1,1,100), F = Math.max(0,num($('pf').value));
     const soma = nota.itens.reduce((s,i)=>s+i.prod*N,0) || 1;
@@ -198,11 +206,10 @@
       t[2].textContent=`${q.toLocaleString('pt-BR')} ${i.un}`; t[3].textContent=brl(cu);
       t[7].textContent=brl(custo); t[8].textContent=brl(pu*q-custo); t[9].textContent=f2(margem)+'%';
       r.campos.forEach((inp,j)=>{
-        const fixado=r.manualPreco!==null;
-        const v=j===0?(fixado?margem:desejada):p; const manual=j===0?r.meta:r.markup;
-        inp.placeholder=f2(v); inp.classList.toggle('sobre',fixado || manual !== null);
-        inp.title=j===0 && fixado ? 'Margem efetiva do preço manual; a meta anterior será recuperada ao apagar o preço.' : '';
-        if(document.activeElement!==inp) inp.value = fixado || manual!==null ? f2(v) : '';
+        const v=j===0?desejada:p; const manual=j===0?r.meta:r.markup;
+        inp.placeholder=f2(v); inp.classList.toggle('sobre',manual !== null);
+        if(j===1 && document.activeElement!==inp) inp.value = r.manualPreco!==null || manual!==null ? f2(p) : '';
+        else if(manual === null && document.activeElement!==inp) inp.value='';
       });
       [prod,i.ipi*N,i.st*N,fr,i.seg*N,i.outro*N,-i.desc*N,i.emb*N].forEach((v,j)=>r.valores[j].textContent=q?brl(v/q):'—');
       Object.assign(r,{q,cu,p,pu,custo,margem,desejada}); tc+=custo; tv+=pu*q;
@@ -216,12 +223,12 @@
     const s = v => `"${String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
     const t = v => /^\d+$/.test(v) ? `="${v}"` : s(v);
     const d = v => v.toFixed(2).replace('.', ',');
-    const L = [['Código', 'Código de barras', 'Descrição', 'Custo unit.', 'Qtd', 'Un', 'Preço final unit.', 'Margem %'].map(s).join(';')];
+    const L = [['Código', 'Código de barras', 'Descrição', 'NCM', 'Qtd', 'Un', 'Preço final unit.'].map(s).join(';')];
     nota.itens.forEach((i, k) => {
       const r = rows[k];
-      L.push([t(i.c), t(i.ean), s(i.nome), d(r.cu), String(r.q).replace('.', ','), s(i.un), d(r.pu), d(r.margem)].join(';'));
+      L.push([t(i.c), t(i.ean), s(i.nome), t(i.ncm), String(r.q).replace('.', ','), s(i.un), d(r.pu)].join(';'));
     });
-    L.push('', ['', '', '', '', '', s('Lucro bruto total'), d(rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0)), ''].join(';'));
+    L.push('', ['', '', '', '', '', s('Lucro bruto total'), d(rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0))].join(';'));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['\ufeff' + L.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
     a.download = `precificacao-nota-${nota.numero}.csv`; a.click(); URL.revokeObjectURL(a.href);
@@ -238,10 +245,10 @@
         let n = 1, usados = 0;
         for (const palavra of linha.split(/\s+/)) {
           const tamanho = [...palavra].length;
-          if (usados && usados + 1 + tamanho > 33) { n++; usados = 0; }
+          if (usados && usados + 1 + tamanho > 40) { n++; usados = 0; }
           if (usados) usados++;
           usados += tamanho;
-          while (usados > 33) { n++; usados -= 33; }
+          while (usados > 40) { n++; usados -= 40; }
         }
         return sum + n;
       }, 0);
@@ -256,16 +263,15 @@
 <Style ss:ID="Cab"><Alignment ss:Vertical="Center" ss:WrapText="1"/><Font ss:Bold="1" ss:Color="#23150B"/><Interior ss:Color="#F2F2F2" ss:Pattern="Solid"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#B0B0B0"/></Borders></Style>
 <Style ss:ID="Texto"><Alignment ss:Vertical="Center" ss:WrapText="1"/></Style>
 <Style ss:ID="Preco"><Font ss:Bold="1"/><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
-<Style ss:ID="Percentual"><NumberFormat ss:Format="0.00%"/></Style>
 <Style ss:ID="Total"><Font ss:Bold="1" ss:Color="#24201E"/><Borders><Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#B0B0B0"/></Borders><NumberFormat ss:Format="&quot;R$&quot; #,##0.00"/></Style>
 </Styles><Worksheet ss:Name="Preços"><Table>
-${[60,94,265,76,40,30,94,70].map(w=>`<Column ss:Width="${w}"/>`).join('')}
-${row([cell('PRECIFICAÇÃO — NF '+nota.numero,'Titulo','String','ss:MergeAcross="7"')],24)}
-${row([cell(nota.emitente,'Texto','String','ss:MergeAcross="7"')],altura(nota.emitente))}
-${row([cell('Chave de acesso NF-e: '+(nota.chave || 'Não informada'),'Texto','String','ss:MergeAcross="7"')],19)}<Row/>
-${row(['Código','Código de barras','Descrição','Custo unit.','Qtd','Un','Preço final unit.','Margem %'].map(v=>cell(v,'Cab')),24)}
-${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(rows[k].cu,'Preco','Number'),cell(rows[k].q,'Texto','Number'),cell(i.un),cell(rows[k].pu,'Preco','Number'),cell(rows[k].margem/100,'Percentual','Number')],altura(i.nome))).join('')}
-<Row/>${row([cell('LUCRO BRUTO TOTAL','Total','String','ss:MergeAcross="6"'),cell(Math.round(total*100)/100,'Total','Number')],23)}
+${[65,100,320,65,45,34,100].map(w=>`<Column ss:Width="${w}"/>`).join('')}
+${row([cell('PRECIFICAÇÃO — NF '+nota.numero,'Titulo','String','ss:MergeAcross="6"')],24)}
+${row([cell(nota.emitente,'Texto','String','ss:MergeAcross="6"')],altura(nota.emitente))}
+${row([cell('Chave de acesso NF-e: '+(nota.chave || 'Não informada'),'Texto','String','ss:MergeAcross="6"')],19)}<Row/>
+${row(['Código','Código de barras','Descrição','NCM','Qtd','Un','Preço final unit.'].map(v=>cell(v,'Cab')),24)}
+${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(i.ncm),cell(rows[k].q,'Texto','Number'),cell(i.un),cell(rows[k].pu,'Preco','Number')],altura(i.nome))).join('')}
+<Row/>${row([cell('LUCRO BRUTO TOTAL','Total','String','ss:MergeAcross="5"'),cell(Math.round(total*100)/100,'Total','Number')],23)}
 </Table>
 <x:WorksheetOptions>
   <x:PageSetup>
@@ -289,55 +295,28 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(ro
     const a = document.createElement('a'); a.href = URL.createObjectURL(arquivo);
     a.download = arquivo.name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
-  // Code 128 C: pares numéricos, checksum módulo 103 e barras vetoriais.
-  const code128 = ["212222","222122","222221","121223","121322","131222","122213","122312","132212","221213","221312","231212","112232","122132","122231","113222","123122","123221","223211","221132","221231","213212","223112","312131","311222","321122","321221","312212","322112","322211","212123","212321","232121","111323","131123","131321","112313","132113","132311","211313","231113","231311","112133","112331","132131","113123","113321","133121","313121","211331","231131","213113","213311","213131","311123","311321","331121","312113","312311","332111","314111","221411","431111","111224","111422","121124","121421","141122","141221","112214","112412","122114","122411","142112","142211","241211","221114","413111","241112","134111","111242","121142","121241","114212","124112","124211","411212","421112","421211","212141","214121","412121","111143","111341","131141","114113","114311","411113","411311","113141","114131","311141","411131","211412","211214","211232","2331112"];
-  function barrasNFe(doc, chave, y) {
-    if (!/^\d{44}$/.test(chave)) return false;
-    const dados = chave.match(/../g).map(Number);
-    const checksum = (105 + dados.reduce((s,v,i)=>s+v*(i+1),0)) % 103;
-    const simbolos = [105,...dados,checksum,106];
-    const modulo = 0.45, altura = 12;
-    // 277 módulos mais zonas de silêncio de 10 módulos em cada lado.
-    const largura = simbolos.reduce((s,v)=>s+[...code128[v]].reduce((a,w)=>a+Number(w),0),0)*modulo;
-    let x = (297-largura)/2;
-    doc.setFillColor(255); doc.rect(x-10*modulo,y,largura+20*modulo,altura,'F');
-    doc.setFillColor(0);
-    for (const v of simbolos) [...code128[v]].forEach((w,j)=>{
-      const l=Number(w)*modulo;
-      if(j%2===0) doc.rect(x,y,l,altura,'F');
-      x+=l;
-    });
-    return true;
-  }
-  // PDF A4 paisagem, com código de barras escaneável da chave NF-e.
+  // PDF A4 paisagem, sem barras gráficas: chave e EAN em texto.
   function gerarPDF() {
     if (!nota) return null;
     if (!window.jspdf?.jsPDF) throw new Error('Biblioteca PDF indisponível. Recarregue a página.');
     const {jsPDF}=window.jspdf;
-    const tc=rows.reduce((a,r)=>a+r.custo,0), tv=rows.reduce((a,r)=>a+r.pu*r.q,0);
-    const total=tv-tc, margem=tv>0?100*total/tv:0;
-    const temChave=/^\d{44}$/.test(nota.chave);
-    const dados=nota.itens.map((i,k)=>{const r=rows[k];return [i.c,i.ean||'—',i.nome,brl(r.cu),String(r.q).replace('.',','),i.un,brl(r.pu),f2(r.margem)+'%'];});
+    const total=rows.reduce((a,r)=>a+r.pu*r.q-r.custo,0);
+    const dados=nota.itens.map((i,k)=>[i.c,i.ean||'—',i.nome,i.ncm,String(rows[k].q).replace('.',','),i.un,brl(rows[k].pu)]);
     let doc;
     for (const tamanho of [10,9,8,7]) {
       doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4',compress:true});
       if(typeof doc.autoTable!=='function') throw new Error('Biblioteca de tabela PDF indisponível.');
-      doc.setFont('helvetica','normal');doc.setFontSize(9);
       const fornecedor=doc.splitTextToSize('Fornecedor: '+nota.emitente,281);
-      const chaveY=23+fornecedor.length*4;
-      const inicio=chaveY+(temChave?18:5);
-      doc.autoTable({startY:inicio,margin:{top:inicio,left:8,right:8,bottom:25},head:[['Código','EAN','Descrição','Custo unit.','Qtd.','Un.','Preço final unit.','Margem %']],body:dados,theme:'plain',showHead:'everyPage',rowPageBreak:'avoid',styles:{font:'helvetica',fontSize:tamanho,cellPadding:tamanho<=8?0.8:1.1,overflow:'linebreak',textColor:25,lineColor:215,lineWidth:0.1},headStyles:{fillColor:245,textColor:20,fontStyle:'bold'},columnStyles:{0:{cellWidth:20},1:{cellWidth:32},2:{cellWidth:101},3:{cellWidth:31,halign:'right'},4:{cellWidth:17,halign:'right'},5:{cellWidth:13},6:{cellWidth:42,halign:'right',fontStyle:'bold'},7:{cellWidth:25,halign:'right'}},didDrawPage:()=>{
+      const inicio=29+fornecedor.length*4;
+      doc.autoTable({startY:inicio,margin:{top:inicio,left:8,right:8,bottom:19},head:[['Código','EAN','Descrição','NCM','Qtd.','Un.','Preço final unit.']],body:dados,theme:'plain',showHead:'everyPage',rowPageBreak:'avoid',styles:{font:'helvetica',fontSize:tamanho,cellPadding:1.2,overflow:'linebreak',textColor:25,lineColor:215,lineWidth:0.1},headStyles:{fillColor:245,textColor:20,fontStyle:'bold'},columnStyles:{0:{cellWidth:25},1:{cellWidth:34},2:{cellWidth:112},3:{cellWidth:25},4:{cellWidth:20,halign:'right'},5:{cellWidth:18},6:{cellWidth:47,halign:'right',fontStyle:'bold'}},didDrawPage:()=>{
         doc.setTextColor(25);doc.setFont('helvetica','bold');doc.setFontSize(15);doc.text('LOJÃO FÊNIX | PRECIFICAÇÃO',8,12);doc.text('NF-e '+nota.numero,289,12,{align:'right'});
-        doc.setDrawColor(130);doc.line(8,15,289,15);doc.setFont('helvetica','normal');doc.setFontSize(9);doc.text(fornecedor,8,20);doc.text('Chave de acesso NF-e: '+(nota.chave||'Não informada'),8,chaveY);
-        if(temChave) barrasNFe(doc,nota.chave,chaveY+2);
+        doc.setDrawColor(130);doc.line(8,15,289,15);doc.setFont('helvetica','normal');doc.setFontSize(9);doc.text(fornecedor,8,20);doc.text('Chave de acesso NF-e: '+(nota.chave||'Não informada'),8,23+fornecedor.length*4);
       }});
       if(doc.getNumberOfPages()===1 || tamanho===7) break;
     }
     const paginas=doc.getNumberOfPages();
     for(let i=1;i<=paginas;i++){doc.setPage(i);doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(90);doc.text('Lojão Fênix | Controle interno',8,204);doc.text(i+'/'+paginas,289,204,{align:'right'});}
-    doc.setPage(paginas);doc.setDrawColor(130);doc.line(8,188,289,188);
-    const resumo=[['CUSTO TOTAL',brl(tc)],['VENDA TOTAL',brl(tv)],['LUCRO BRUTO',brl(total)],['MARGEM REAL',f2(margem)+'%']];
-    resumo.forEach(([label,valor],i)=>{const x=8+(i+1)*281/4;doc.setTextColor(80);doc.setFont('helvetica','normal');doc.setFontSize(8);doc.text(label,x,192,{align:'right'});doc.setTextColor(20);doc.setFont('helvetica','bold');doc.setFontSize(11);doc.text(valor,x,198,{align:'right'});});
+    doc.setPage(paginas);doc.setFont('helvetica','bold');doc.setFontSize(11);doc.setTextColor(20);doc.text('LUCRO BRUTO TOTAL: '+brl(total),289,198,{align:'right'});
     return new File([doc.output('arraybuffer')],`precificacao-nota-${nota.numero.replace(/[^0-9]/g,'')||'sem-numero'}.pdf`,{type:'application/pdf'});
   }
   function imprimir() {
@@ -356,7 +335,7 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(ro
     });
   }
   async function enviar() {
-    if (!nota || enviando) return;
+    if (!nota || enviando || importando) return;
     if (!chaveEnvio) chaveEnvio = await pedirChave();
     if (!chaveEnvio) return;
     const status=$('p-envio-status');
@@ -385,16 +364,16 @@ ${nota.itens.map((i,k)=>row([cell(i.c),cell(i.ean || '—'),cell(i.nome),cell(ro
     ['pg', 'pn', 'pf', 'pm'].forEach(id => { $(id).value = ''; });
     $('tp').tHead.replaceChildren(); $('tp').tBodies[0].replaceChildren(); $('pw').textContent = ''; pintar();
   };
-  $('pz').onclick = () => $('pa').click();
-  $('pz').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('pa').click(); } };
-  $('pa').onchange = () => { receber($('pa').files); $('pa').value = ''; };
+  $('pz').onclick = () => { if (!importando && !window.importacaoOcupada()) $('pa').click(); };
+  $('pz').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('pz').click(); } };
+  $('pa').onchange = () => { receber([...$('pa').files]); $('pa').value = ''; };
 
   // Nesta tela o "soltar" é só daqui: impede o importador do calendário de receber estes XMLs.
   ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(tp => addEventListener(tp, e => {
     if (location.hash !== '#precificacao' || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
     e.stopPropagation(); e.preventDefault();
     $('pz').classList.toggle('on', tp === 'dragenter' || tp === 'dragover');
-    if (tp === 'drop') receber(e.dataTransfer.files);
+    if (tp === 'drop') receber([...e.dataTransfer.files]);
   }, true));
   pintar();
 })();
